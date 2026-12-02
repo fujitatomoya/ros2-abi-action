@@ -44,6 +44,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: resolve-distro.sh / resolve-policy.sh
         run: bash test/test-resolve.sh
+      - name: resolve-refs.sh (local git repository)
+        run: bash test/test-resolve-refs.sh
       - name: parse-related-prs.py
         run: bash test/test-related-prs.sh
       - name: locate-library.sh

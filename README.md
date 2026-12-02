@@ -4,8 +4,8 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 ROS-aware ABI compliance checking for C/C++ shared libraries on every pull
-request. `ros2-abi-action` builds one or more ROS 2 packages **twice** — once against the
-PR's target branch and once against the PR head — in the matching distro
+request. `ros2-abi-action` builds one or more ROS 2 packages **twice** — once at the
+PR's target branch and once with the PR merged into it — in the matching distro
 container, then delegates the binary ABI diff to
 [`fujitatomoya/libabigail-action`](https://github.com/fujitatomoya/libabigail-action)
 (which wraps [libabigail](https://sourceware.org/libabigail/)'s `abidiff`).
@@ -112,7 +112,7 @@ See [Pull requests from forks](#pull-requests-from-forks) for why.
 flowchart LR
     A[PR opened/updated] --> R[resolve<br/>distro + policy]
     R --> B1[build base<br/>target branch]
-    R --> B2[build pr<br/>head commit + Depends-On PRs]
+    R --> B2[build pr<br/>target branch + PR merged + Depends-On PRs]
     B1 --> C[collect<br/>expand soname glob]
     B2 --> C
     C --> D[diff per library<br/>libabigail-action]
@@ -123,10 +123,11 @@ flowchart LR
 
 1. **resolve** — derive the distro from `GITHUB_BASE_REF` (or the explicit
    `distro` input) and look up the container image for the requested
-   `build-mode` / `source-strategy`; resolve the policy; parse `Depends-On:`
+   `build-mode` / `source-strategy`; resolve the policy; pick the two commits
+   to compare (see [What is compared](#what-is-compared)); parse `Depends-On:`
    lines from the PR description.
 2. **build** (matrix `base` + `pr`) — inside the distro container: check out the
-   correct ref, optionally `vcs import` a `.repos` file, in source mode import
+   resolved commit, optionally `vcs import` a `.repos` file, in source mode import
    `ros2.repos` and detect which repositories moved since the image was built,
    on the PR side check out the related PRs, source the image's underlay (so
    `rosdep` treats the packages it provides as satisfied), `rosdep install`
@@ -150,6 +151,30 @@ flowchart LR
    `publish: workflow-run` nothing is posted here; the caller's `abi-report`
    workflow runs [`report.yml`](.github/workflows/report.yml) once the check
    run completes and posts one comment covering every library, plus the labels.
+
+### What is compared
+
+A pull request is judged by what merging it does to its target branch, so the
+two builds are:
+
+| Side | Commit |
+| --- | --- |
+| `pr` | GitHub's test merge commit of the pull request (`refs/pull/N/merge`, the commit a `pull_request` workflow runs on): the target branch with the PR merged in. |
+| `base` | The first parent of that merge commit: the target branch exactly as it was when the merge was made. |
+
+Both sides therefore carry the same target-branch history and differ by the
+pull request alone, however old the PR branch is. Comparing the bare PR head
+with the tip of the target branch instead would blame the PR for everything
+merged after it was forked: a data member added on the target branch shows up
+as "deleted" by a PR that never touched the class. Pinning `base` to the merge
+commit's parent rather than to the branch name also keeps a re-run of an old
+check from picking up a newer target branch than the merge was made against.
+
+Call `check.yml` from a `pull_request` workflow. On other events there is no
+test merge commit: `workflow_dispatch` builds the dispatched commit on both
+sides (only [related pull requests](#related-pull-requests-depends-on) make a
+difference then), and `pull_request_target` falls back to the target branch
+against the PR head, with a warning in the run.
 
 ---
 
@@ -612,6 +637,7 @@ sync, a bare Ubuntu container for the source toolchain):
 shellcheck scripts/*.sh test/*.sh containers/*.sh
 ruff check scripts
 bash test/test-resolve.sh           # resolve-distro.sh, resolve-policy.sh
+bash test/test-resolve-refs.sh      # resolve-refs.sh (needs git)
 bash test/test-related-prs.sh       # parse-related-prs.py
 bash test/test-locate-library.sh    # locate-library.sh
 bash test/test-colcon-build.sh      # colcon-build.sh with stub colcon/rosdep
