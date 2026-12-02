@@ -559,6 +559,38 @@ Wiring (see also [Quick start](#quick-start)):
 The check status on the pull request keeps coming from the check workflow; the
 report workflow only adds the comment and the labels.
 
+### Re-checks on every push
+
+The check workflow is triggered by `pull_request`, whose default activity types
+are `opened`, `synchronize` and `reopened`, so GitHub starts a new run for
+every push to the pull request, and the report workflow replaces the comment
+and labels with the verdict of that commit. The sticky comment is edited in
+place (no new entry in the timeline); its footer names the commit it was
+computed for.
+
+Three things keep a push from being checked or reported, none of which the
+action can override:
+
+- **The run is waiting for approval.** By default GitHub holds back
+  `pull_request` workflows from fork contributors who have no commit merged in
+  the repository yet (*Settings → Actions → General → Approval for running fork
+  pull request workflows from contributors*). The approval is per run, not per
+  pull request: **every push** of such a contributor creates a new run that
+  does nothing until a maintainer presses *Approve and run* on the pull
+  request. Until then there is no check and, because a held run does not fire
+  `workflow_run`, no comment or label update either; the pull request keeps
+  whatever an earlier approved run published. A run that is never approved ends
+  as failed without having run a job, when the pull request is closed or after
+  30 days.
+- **The pull request has a merge conflict.** GitHub does not start
+  `pull_request` workflows until the conflict is resolved.
+- **The run produced no verdict** (the build failed). The check fails, and the
+  comment and labels are left as the last successful run wrote them.
+
+So when the verdict on a pull request looks out of date, compare the commit in
+the comment footer with the head of the pull request, and look for a run
+awaiting approval in the checks box.
+
 ---
 
 ## Required permissions
