@@ -1,9 +1,15 @@
 name: ROS 2 ABI Check
 
-# Reusable workflow that builds one or more ROS 2 packages twice (PR target
-# branch + PR head) in the matching distro container, then delegates the ABI
-# diff to fujitatomoya/libabigail-action via this repo's composite action.
-# REP-0009 policy is applied automatically from the PR's target branch.
+# Reusable workflow that builds one or more ROS 2 packages twice (the PR target
+# branch, and the same branch with the PR merged in) in the matching distro
+# container, then delegates the ABI diff to fujitatomoya/libabigail-action via
+# this repo's composite action. REP-0009 policy is applied automatically from
+# the PR's target branch.
+#
+# The two sides are GitHub's test merge commit of the pull request and that
+# commit's first parent, so they differ by the pull request alone, however far
+# the target branch moved since the pull request was forked. Call it from a
+# `pull_request` workflow.
 #
 # Consumers call it like:
 #
@@ -153,9 +159,9 @@ on:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Resolve distro -> container image and the related PRs once, up front.
-  # (The REP-0009 policy is resolved by the composite action in the diff job,
-  # from the distro resolved here.)
+  # Resolve distro -> container image, the two commits to compare and the
+  # related PRs once, up front. (The REP-0009 policy is resolved by the
+  # composite action in the diff job, from the distro resolved here.)
   # ---------------------------------------------------------------------------
   resolve:
     runs-on: ubuntu-latest
@@ -164,6 +170,8 @@ jobs:
       build-mode: ${{ steps.distro.outputs.build-mode }}
       source-strategy: ${{ steps.distro.outputs.source-strategy }}
       image: ${{ steps.distro.outputs.image }}
+      base-ref: ${{ steps.refs.outputs.base-ref }}
+      pr-ref: ${{ steps.refs.outputs.pr-ref }}
       related-prs: ${{ steps.related.outputs.related-prs }}
     steps:
       - name: Checkout ros2-abi-action
@@ -172,6 +180,15 @@ jobs:
           repository: fujitatomoya/ros2-abi-action
           ref: ${{ github.job_workflow_sha }}
           path: ._ros2-abi-action
+
+      # The event commit: on pull_request events GitHub's test merge of the
+      # pull request into its target branch. Depth 2 brings its parents along,
+      # which is all resolve-refs.sh looks at.
+      - name: Checkout event commit of the caller repo
+        uses: actions/checkout@v4
+        with:
+          path: caller
+          fetch-depth: 2
 
       - name: Validate publish mode
         env:
@@ -194,6 +211,18 @@ jobs:
           SOURCE_STRATEGY: ${{ inputs.source-strategy }}
         run: bash ._ros2-abi-action/scripts/resolve-distro.sh
 
+      # Both sides must carry the same target-branch history: the pull request
+      # merged into its target branch (pr) against the target branch commit it
+      # was merged into (base). The bare PR head against the branch tip would
+      # blame the pull request for everything that landed after it was forked.
+      - name: Resolve base and pull request commits
+        id: refs
+        env:
+          REPO_DIR: caller
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_REF: ${{ github.base_ref }}
+        run: bash ._ros2-abi-action/scripts/resolve-refs.sh
+
       # The PR body is untrusted input: it is passed through the environment,
       # never interpolated into a script, and only yields owner/repo#N tokens.
       - name: Parse related pull requests (Depends-On)
@@ -204,7 +233,8 @@ jobs:
         run: python3 ._ros2-abi-action/scripts/parse-related-prs.py
 
   # ---------------------------------------------------------------------------
-  # Build the package(s) twice: against the PR target branch and the PR head.
+  # Build the package(s) twice: the PR target branch (base) and the same
+  # commit with the PR merged in (pr), as resolved by resolve-refs.sh.
   # ---------------------------------------------------------------------------
   build:
     needs: resolve
@@ -216,9 +246,9 @@ jobs:
       matrix:
         include:
           - side: base
-            ref: ${{ github.base_ref }}
+            ref: ${{ needs.resolve.outputs.base-ref }}
           - side: pr
-            ref: ${{ github.event.pull_request.head.sha }}
+            ref: ${{ needs.resolve.outputs.pr-ref }}
     steps:
       - name: Checkout ros2-abi-action
         uses: actions/checkout@v4
@@ -362,10 +392,12 @@ jobs:
           ref: ${{ github.job_workflow_sha }}
           path: ._ros2-abi-action
 
+      # Same commit as the pr side of the build, so the suppressions match the
+      # library they are applied to.
       - name: Checkout caller repo (for suppressions file)
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ needs.resolve.outputs.pr-ref }}
           path: caller
 
       - name: Download base library
